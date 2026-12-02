@@ -7,7 +7,7 @@ MathCraft OCR recognizes formulae, text, and mixed mathematical documents with a
 ## Quick Start
 
 [![PyPI version](https://img.shields.io/pypi/v/mathcraft-ocr)](https://pypi.org/project/mathcraft-ocr/)
-Source runtime version: `mathcraft-ocr 0.3.4`. The `fp32-v2` variant requires 0.3.4 or later. If PyPI offers an older version, [install from source](README_MATHCRAFT_OCR.md#installation).
+Source runtime version: `mathcraft-ocr 0.3.5`. The `fp32-v2` variant requires 0.3.4 or later. If PyPI offers an older version, [install from source](README_MATHCRAFT_OCR.md#installation).
 
 Install the library and CLI without choosing an ONNX Runtime backend:
 
@@ -139,6 +139,8 @@ for block in result.blocks:
 | `mixed` | Text + formula documents | Markdown-ready structured text |
 
 ## Runtime Release Notes
+
+`mathcraft-ocr 0.3.5` improves formula segmentation on dark, shaded, highlighted, and bordered images. Mixed recognition recovers Chinese text in fractions, scripts, and piecewise conditions, restores prose at formula boundaries, and attaches equation numbers with `\tag{...}`.
 
 `mathcraft-ocr 0.3.4` adds the optional incremental FP32 formula recognizer to MathCraft Models v2.0.0. The decoder reuses self- and cross-attention KV caches and keeps them on the GPU when CUDA is available in the CUDA or TensorRT session chain. Mixed OCR uses the original FP32 formula detector and the shared text models. The automatic variant selection and the formula models bundled in each desktop edition stay the same.
 

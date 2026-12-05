@@ -73,6 +73,16 @@ for block in result.blocks:
     print(block.role, block.kind, block.text[:80])
 ```
 
+Page reader (an alternative to `recognize_mixed` on the same models; see [Page reader](#page-reader)):
+
+```python
+from mathcraft_ocr import MathCraftRuntime
+
+runtime = MathCraftRuntime(provider_preference="cpu")
+page = runtime.recognize_page("page.png")
+print(page.text)  # Markdown: $...$ inline, $$...$$ display with \tag{..}
+```
+
 Formula-only recognition:
 
 ```python
@@ -109,6 +119,7 @@ Recognize an image:
 mathcraft ocr "./examples/page.png" --profile mixed --provider auto --output result.md
 mathcraft ocr "./examples/page.png" --profile mixed --provider auto --output-dir "./outputs"
 mathcraft ocr "./examples/formula.png" --profile formula --provider auto --json
+mathcraft ocr "./examples/page.png" --profile page --provider cpu --output page.md
 ```
 
 Run JSONL worker mode:
@@ -179,6 +190,7 @@ Packaged desktop workers use only the installed model component and disable auto
 | `formula` | formula recognizer | LaTeX string |
 | `text` | text detector + text recognizer | OCR text and text blocks |
 | `mixed` | formula detector + formula recognizer + text detector + text recognizer | Markdown-ready structured blocks |
+| `page` | the `mixed` models | Markdown page and blocks in reading order (`recognize_page`) |
 
 `formula` and `mixed` normalize mostly uniform dark backgrounds before recognition.
 Wide-formula segmentation uses blank columns to avoid cutting through symbols.
@@ -198,6 +210,32 @@ reports its ID in `missing_models` and recognition raises `ModelCacheError`.
 Add the model's file records, SHA-256 digests and download sources to the manifest.
 Automatic downloads repair missing or corrupt files for declared models; they
 cannot supply models that the manifest does not describe.
+
+## Page reader
+
+`recognize_page` reads every capture with one procedure, whether it holds one formula or a page of
+text with inline and display formulas, and writes the page as Markdown: paragraphs, list items,
+inline formulas as `$...$`, display formulas as `$$...$$` on their own lines with their equation
+numbers as `\tag{..}`. It runs on the `mixed` profile's models and leaves `recognize_mixed` as it is.
+
+Steps (`mathcraft_ocr/page_reader/reader.py`):
+
+1. Image preparation: a framed screenshot is cut to its canvas, dark boxes with light text on a light
+   page are inverted, dark captures turned light, uneven or tinted paper flattened, ruled lines
+   removed, and text cut off at the capture's edges cleared.
+2. Formula detection; a box lying mostly inside a larger one is merged into it.
+3. One display formula or a page: the capture is one display when the formula boxes hold its ink or
+   none of its lines reads as prose. On a page, display lines become display boxes.
+4. A one-display capture is read whole; its equation number is cut off and read separately.
+5. The page's formula boxes are read in one batch (int8 results depend on the batch, so it is fixed
+   at 8): numbered displays read without their number; formulas split into rows (aligned
+   derivations, `cases`) and wide rows into segments, with whole re-reads for uncertain splits;
+   Chinese inside formulas painted as placeholders and put back as `\text{..}`; every reading made
+   compilable.
+6. Text lines around the formulas; small captures are detected enlarged.
+7. Layout: equation numbers bound to their displays, formula/text conflicts resolved, reading order
+   (one or two columns), text at a formula's edge moved out of inline formulas, wrapped lines joined
+   into paragraphs, bracket pairs read in two widths made one.
 
 ## Provider Selection
 

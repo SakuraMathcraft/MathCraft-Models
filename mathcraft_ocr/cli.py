@@ -57,7 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     ocr = sub.add_parser("ocr")
     ocr.add_argument("image")
-    ocr.add_argument("--profile", choices=("formula", "text", "mixed"), default="mixed")
+    ocr.add_argument("--profile", choices=("formula", "text", "mixed", "page"), default="mixed")
     ocr.add_argument("--provider", default="auto", help=_PROVIDER_HELP)
     ocr.add_argument("--output", "-o", default="")
     ocr.add_argument("--output-dir", default="")
@@ -130,6 +130,10 @@ def main(argv: list[str] | None = None) -> int:
         elif profile == "text":
             result = runtime.recognize_text(args.image)
             data = mixed_result_to_json(result)
+            text = result.text
+        elif profile == "page":
+            result = runtime.recognize_page(args.image)
+            data = result.to_json()
             text = result.text
         else:
             result = runtime.recognize_mixed(args.image)

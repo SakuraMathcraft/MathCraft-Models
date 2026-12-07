@@ -87,10 +87,10 @@ def resolve_formula_text_conflicts(
 
         text = block.text.strip()
         adjacent = _is_formula_adjacent(block, formula_blocks, image_size=image_size)
-        if _is_formula_label_text(text) and adjacent:
+        if is_formula_label_text(text) and adjacent:
             resolved.append(replace(block, role=block.role or "formula_label"))
             continue
-        if _is_formula_anchor_text(text) and adjacent:
+        if is_formula_anchor_text(text) and adjacent:
             resolved.append(replace(block, role=block.role or "formula_anchor"))
             continue
         if _is_text_swallowed_by_formula(block, formula_blocks):
@@ -516,7 +516,7 @@ def _same_layout_region(
         _is_display_formula_like(first) or _is_display_formula_like(second)
     ):
         return _block_column(first) == _block_column(second) and any(
-            item.kind == "text" and _is_formula_label_text(item.text.strip())
+            item.kind == "text" and is_formula_label_text(item.text.strip())
             for item in (first, second)
         )
     if _block_column(first) == _block_column(second):
@@ -810,11 +810,11 @@ def _is_display_formula_block(
     return (x2 - x1) >= float(image_size[0]) * 0.35
 
 
-def _is_formula_anchor_text(text: str) -> bool:
+def is_formula_anchor_text(text: str) -> bool:
     return bool(_FORMULA_ANCHOR_RE.match(text.strip()))
 
 
-def _is_formula_label_text(text: str) -> bool:
+def is_formula_label_text(text: str) -> bool:
     return bool(_FORMULA_LABEL_RE.match(text.strip()))
 
 
@@ -857,7 +857,7 @@ def _is_text_swallowed_by_formula(
     text = block.text.strip()
     if not text:
         return True
-    if _is_formula_anchor_text(text) or _is_formula_label_text(text):
+    if is_formula_anchor_text(text) or is_formula_label_text(text):
         return False
     for formula in formula_blocks:
         if overlap_ratio(block.box, formula.box, denominator="first") >= 0.82:

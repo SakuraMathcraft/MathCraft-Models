@@ -6,6 +6,7 @@ import re
 from collections.abc import Callable, Sequence
 from itertools import islice
 from pathlib import Path
+from typing import TypedDict
 
 import numpy as np
 
@@ -40,6 +41,13 @@ from .providers import ProviderInfo
 FORMULA_MAX_NEW_TOKENS = 512
 _LOW_SEGMENT_CONFIDENCE = 0.95
 _WHOLE_LINE_CONFIDENCE_MARGIN = 0.02
+_STYLED_RELATION_START = re.compile(
+    r"^\s*(?:\{\s*\\cal\s+([A-Z])\s*\}|\\mathcal\s*\{\s*([A-Z])\s*\})\s*="
+)
+
+
+class _VariantOptions(TypedDict, total=False):
+    model_variant: str
 
 
 class FormulaPipeline:
@@ -56,7 +64,7 @@ class FormulaPipeline:
         self._max_new_tokens = max_new_tokens
 
     def decode(self, rgb: np.ndarray) -> tuple[str, float]:
-        options = (
+        options: _VariantOptions = (
             {"model_variant": self._model_variant}
             if self._model_variant != "auto"
             else {}
@@ -70,7 +78,7 @@ class FormulaPipeline:
         )
 
     def decode_batch(self, crops: Sequence[np.ndarray]) -> list[tuple[str, float]]:
-        options = (
+        options: _VariantOptions = (
             {"model_variant": self._model_variant}
             if self._model_variant != "auto"
             else {}
@@ -140,28 +148,19 @@ class FormulaPipeline:
     def _finish_segmented(
         self,
         rgb: np.ndarray,
-        line_groups: tuple[FormulaLineGroup, ...],
+        line_groups: Sequence[FormulaLineGroup],
         flat_results: list[tuple[str, float]],
     ) -> tuple[str, float]:
-        retries: list[tuple[np.ndarray, tuple[str, float]]] = []
-
-        def decode_once(image: np.ndarray) -> tuple[str, float]:
-            for previous, result in retries:
-                if previous.shape == image.shape and np.array_equal(previous, image):
-                    return result
-            result = self.decode(image)
-            retries.append((image, result))
-            return result
-
+        decode_once = cache_formula_retries(self.decode)
         reads = iter(flat_results)
         grouped = [list(islice(reads, len(group.crops))) for group in line_groups]
-        grouped = _repair_uncertain_segmented_lines(
+        grouped = repair_uncertain_segmented_lines(
             rgb, line_groups, grouped, recognize_image=decode_once
         )
         text, score = _merge_formula_group_results(grouped)
         if has_severe_latex_quality_issue(text):
             fallback_text, fallback_score = decode_once(rgb)
-            if _prefer_formula_fallback(text, score, fallback_text, fallback_score):
+            if prefer_formula_fallback(text, score, fallback_text, fallback_score):
                 return self._repair_structures(
                     [rgb], [(fallback_text, fallback_score)]
                 )[0]
@@ -227,9 +226,26 @@ def _merge_formula_group_results(
     return text, mean_score([result for line in results for result in line])
 
 
-def _repair_uncertain_segmented_lines(
+def cache_formula_retries(
+    decode: Callable[[np.ndarray], tuple[str, float]],
+) -> Callable[[np.ndarray], tuple[str, float]]:
+    """Reuse a decode when another fallback requests the same pixels."""
+    retries: list[tuple[np.ndarray, tuple[str, float]]] = []
+
+    def decode_once(image: np.ndarray) -> tuple[str, float]:
+        for previous, result in retries:
+            if previous.shape == image.shape and np.array_equal(previous, image):
+                return result
+        result = decode(image)
+        retries.append((image, result))
+        return result
+
+    return decode_once
+
+
+def repair_uncertain_segmented_lines(
     rgb: np.ndarray,
-    line_groups: tuple[FormulaLineGroup, ...],
+    line_groups: Sequence[FormulaLineGroup],
     grouped_results: list[list[tuple[str, float]]],
     *,
     recognize_image: Callable[[np.ndarray], tuple[str, float]],
@@ -239,6 +255,20 @@ def _repair_uncertain_segmented_lines(
         zip(line_groups, grouped_results, strict=True)
     ):
         if len(line_group.crops) <= 1:
+            if line_group.crops and line_results:
+                text, score = line_results[0]
+                if styled := _STYLED_RELATION_START.match(text):
+                    image = line_group.crops[0].image
+                    pad = max(2, round(0.05 * image.shape[0]))
+                    padded = np.pad(
+                        image, ((pad, pad), (pad, pad), (0, 0)), constant_values=255
+                    )
+                    alternate, confidence = recognize_image(padded)
+                    letter = styled[1] or styled[2]
+                    if confidence > score and re.match(rf"\s*{letter}\s*=", alternate):
+                        repaired[index] = [
+                            (f"{letter} =" + text[styled.end() :], score)
+                        ]
             continue
         line_text = compose_formula_line([text for text, _score in line_results])
         has_low_confidence = any(
@@ -250,7 +280,7 @@ def _repair_uncertain_segmented_lines(
             _crop_formula_line_group(rgb, line_group),
         )
         line_score = mean_score(line_results)
-        fallback_is_cleaner = _prefer_formula_fallback(
+        fallback_is_cleaner = prefer_formula_fallback(
             line_text,
             line_score,
             fallback_text,
@@ -282,7 +312,7 @@ def mean_score(results: list[tuple[str, float]]) -> float:
     return float(sum(score for _text, score in results) / len(results))
 
 
-def _prefer_formula_fallback(
+def prefer_formula_fallback(
     candidate_text: str,
     candidate_score: float,
     fallback_text: str,

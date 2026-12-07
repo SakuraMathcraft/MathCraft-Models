@@ -1,16 +1,9 @@
-"""Recognize plain text and the prose around detected formulas."""
+"""Recognize text and decode positioned text fragments."""
 
 from __future__ import annotations
 
-import re
-from dataclasses import replace
+import numpy as np
 from pathlib import Path
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    import numpy as np
-
-from rapidocr.utils.process_img import get_rotate_crop_image
 
 from .adapters.text_detector import detect_text_boxes
 from .adapters.text_recognizer import (
@@ -18,16 +11,18 @@ from .adapters.text_recognizer import (
     recognize_positioned_text,
     recognize_pp_text_lines,
 )
-from .formula_structure import is_small_baseline_ring
 from .geometry import (
-    box_to_points,
     box_to_xyxy,
+    crop_ocr_box,
     is_informative_ocr_box,
     mask_boxes,
-    points_to_box,
+    formula_mask_margin,
     split_text_box_around_formulas,
+    points_to_box,
+    xyxy_to_box,
 )
 from .image import rgb_to_bgr
+from .ink import ink_mask, row_bands
 from .layout import annotate_blocks, merge_blocks_text
 from .providers import ProviderInfo
 from .results import (
@@ -36,8 +31,6 @@ from .results import (
     MixedRecognitionResult,
     OCRRegion,
 )
-
-_HAN_LETTERS = re.compile(r"[\u3400-\u9fff]")
 
 
 class TextPipeline:
@@ -96,32 +89,24 @@ class TextPipeline:
     def read_around_formulas(
         self,
         rgb: np.ndarray,
-        formula_block_boxes: tuple[Box4P, ...],
+        formulas: tuple[Box4P, ...],
         min_text_score: float,
     ) -> list[MathCraftBlock]:
         height, width = rgb.shape[:2]
         bgr = rgb_to_bgr(rgb)
-        masked_bgr = rgb_to_bgr(
-            mask_boxes(
-                rgb, formula_block_boxes, margin=_formula_mask_margin(width, height)
-            )
+        masked = (
+            mask_boxes(bgr, formulas, margin=formula_mask_margin(width, height))
+            if formulas
+            else bgr
         )
+        detected = self._detect_boxes(bgr)
         boxes = [
             segment.box
-            for box in self._detect_boxes(bgr)
-            for segment in split_text_box_around_formulas(box, formula_block_boxes)
-            if is_informative_ocr_box(masked_bgr, segment.box)
+            for box in (*detected, *_undetected_text_rows(masked, detected))
+            for segment in split_text_box_around_formulas(box, formulas)
+            if is_informative_ocr_box(masked, segment.box)
         ]
-        blocks = self._recognize_boxes(masked_bgr, boxes, min_text_score)
-        if any(_HAN_LETTERS.search(block.text) for block in blocks):
-            for index, block in enumerate(blocks):
-                if block.text not in {"o", "O", "0"} or block.score >= 0.93:
-                    continue
-                left, top, right, bottom = map(round, box_to_xyxy(block.box))
-                glyph = rgb[max(0, top) : bottom, max(0, left) : right]
-                if is_small_baseline_ring(glyph):
-                    blocks[index] = replace(block, text="。")
-        return blocks
+        return self._recognize_boxes(masked, boxes, min_text_score)
 
     def _detect_boxes(self, bgr: np.ndarray) -> list[Box4P]:
         points, _ = detect_text_boxes(bgr, self._detector_dir, self._provider)
@@ -133,7 +118,7 @@ class TextPipeline:
     ) -> list[MathCraftBlock]:
         if not boxes:
             return []
-        crops = [get_rotate_crop_image(bgr, box_to_points(box)) for box in boxes]
+        crops = [crop_ocr_box(bgr, box) for box in boxes]
         return [
             MathCraftBlock("text", box, clean, score, "text_rec")
             for box, (text, score) in zip(boxes, self.read_lines(crops), strict=True)
@@ -141,5 +126,45 @@ class TextPipeline:
         ]
 
 
-def _formula_mask_margin(width: int, height: int) -> int:
-    return max(2, int(round(max(width, height) / 640.0)))
+def _undetected_text_rows(
+    masked_bgr: np.ndarray, text_boxes: list[Box4P]
+) -> list[Box4P]:
+    """Find ink in a one-line gap between neighboring wide text detections."""
+    width = masked_bgr.shape[1]
+    lines = sorted(
+        (y1, y2, x1, x2)
+        for x1, y1, x2, y2 in map(box_to_xyxy, text_boxes)
+        if y2 > y1 and x2 - x1 >= 4 * (y2 - y1)
+    )
+    rows = []
+    for (a, b, x1, x2), (c, d, next_x1, next_x2) in zip(lines, lines[1:], strict=False):
+        line_height = min(b - a, d - c)
+        left = max(0, int(min(x1, next_x1)))
+        right = min(width, int(max(x2, next_x2)) + 1)
+        top, bottom = int(np.ceil(b)), int(np.floor(c))
+        if (
+            not 0.55 * line_height <= bottom - top <= 1.35 * line_height
+            or min(x2, next_x2) - max(x1, next_x1) < 3 * line_height
+        ):
+            continue
+        strip = masked_bgr[top:bottom, left:right, ::-1]
+        ink = ink_mask(strip)
+        active = np.count_nonzero(ink, axis=1) >= max(4, line_height / 3)
+        bands = row_bands(active)
+        if not bands:
+            continue
+        first, last = bands[0][0], bands[-1][1] + 1
+        if not 0.4 * line_height <= last - first <= 1.15 * line_height:
+            continue
+        used = np.flatnonzero(ink[first:last].any(axis=0))
+        if used.size < 2 * line_height:
+            continue
+        rows.append(
+            xyxy_to_box(
+                left + max(0, int(used[0]) - 2),
+                top,
+                left + min(right - left, int(used[-1]) + 3),
+                bottom,
+            )
+        )
+    return rows

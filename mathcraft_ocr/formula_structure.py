@@ -10,17 +10,13 @@ import cv2
 import numpy as np
 
 from .formula_latex import (
-    annotation_field,
     case_value_ranges,
     contains_han,
     formula_text,
-    has_single_summation,
-    linear_cjk_formula,
-    matrix_cell_ranges,
     unindexed_radical_offset,
 )
 from .formula_lines import FormulaLineCrop, split_formula_rows
-from .ink import ink_mask, merge_close_bands, row_bands
+from .ink import ink_mask, row_bands
 
 if TYPE_CHECKING:
     from .adapters.text_recognizer import PositionedText
@@ -245,102 +241,13 @@ def _crop_glyph_group(
     return FormulaLineCrop(rgb[top:bottom, left:right], (left, top, right, bottom))
 
 
-def matrix_cell_fields(
-    rgb: np.ndarray, text: str
-) -> tuple[tuple[tuple[int, int], np.ndarray], ...]:
-    rows = matrix_cell_ranges(text)
-    if len(rows) < 2:
-        return ()
-    mask = ink_mask(rgb)
-    height, width = mask.shape
-    _, _, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
-    delimiters = sorted(
-        (x, y, w, h)
-        for x, y, w, h, _ in stats[1:].tolist()
-        if h >= 0.66 * height and w <= 0.3 * h
-    )
-    if len(delimiters) != 2:
-        return ()
-    (left, top, left_width, left_height), (right, other_top, _, right_height) = (
-        delimiters
-    )
-    if right - left < width * 0.45 or abs(top - other_top) > height * 0.1:
-        return ()
-    left += left_width
-    bottom = min(top + left_height, other_top + right_height)
-    ink = mask[top:bottom, left:right]
-    visual_rows = row_bands(np.asarray(ink.any(axis=1)))
-    if len(rows) != len(visual_rows):
-        return ()
-    crops = []
-    for cells, (y1, y2) in zip(rows, visual_rows, strict=True):
-        columns = row_bands(np.asarray(ink[y1 : y2 + 1].any(axis=0)))
-        columns = merge_close_bands(columns, max_gap=2)
-        if len(columns) != len(cells) or len(columns) < 2:
-            return ()
-        for (x1, x2), field in zip(columns, cells, strict=True):
-            image = rgb[top + y1 : top + y2 + 1, left + x1 : left + x2 + 1]
-            crops.append((field, image))
-    return tuple(crops)
-
-
-def labeled_arrow_parts(
-    rgb: np.ndarray,
-) -> tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...], tuple[str, ...]]:
-    mask = ink_mask(rgb)
-    height, width = mask.shape
-    if width < height * 2.4:
-        return (), (), ()
-    _, _, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
-    arrows = []
-    for x, y, w, h, area in sorted(stats[1:].tolist()):
-        if not (0.07 * width <= w <= 0.6 * width and 3.1 * h <= w <= 7 * h and h >= 6):
-            continue
-        edge = max(1, w // 5)
-        arrow = mask[y : y + h, x : x + w]
-        head_left = np.count_nonzero(arrow[:, :edge].any(axis=1))
-        head_right = np.count_nonzero(arrow[:, -edge:].any(axis=1))
-        if (
-            min(head_left, head_right) > h * 0.45
-            or max(head_left, head_right) < h * 0.70
-        ):
-            continue
-        if not 0.12 <= area / (w * h) <= 0.45:
-            continue
-        label = mask[max(0, y - h * 2) : y + 1, x + edge // 3 : x + w - edge // 3]
-        label_rows = np.flatnonzero(label.any(axis=1))
-        if label_rows.size < 6:
-            continue
-        arrows.append(
-            (x, y, w, h, r"\xrightarrow" if head_right > head_left else r"\xleftarrow")
-        )
-    if (
-        not arrows
-        or max(arrow[1] for arrow in arrows) - min(arrow[1] for arrow in arrows)
-        > height * 0.12
-    ):
-        return (), (), ()
-    labels = []
-    fragments = []
-    left = 0
-    for x, y, w, h, _ in arrows:
-        if x <= left:
-            return (), (), ()
-        fragments.append(rgb[:, left:x])
-        labels.append(rgb[max(0, y - h * 2) : y + 1, x : x + w])
-        left = x + w
-    fragments.append(rgb[:, left:])
-    cropped = []
-    for fragment in fragments:
-        if fragment.size == 0:
-            return (), (), ()
-        ys, xs = np.nonzero(ink_mask(fragment))
-        if not ys.size:
-            return (), (), ()
-        top, bottom = max(0, int(ys.min()) - 1), int(ys.max()) + 2
-        left, right = max(0, int(xs.min()) - 1), int(xs.max()) + 2
-        cropped.append(fragment[top:bottom, left:right])
-    return tuple(cropped), tuple(labels), tuple(item[4] for item in arrows)
+def _tight_arrow_crop(rgb: np.ndarray, mask: np.ndarray) -> np.ndarray | None:
+    ys, xs = np.nonzero(mask)
+    if ys.size == 0:
+        return None
+    top, bottom = max(0, int(ys.min()) - 2), int(ys.max()) + 3
+    left, right = max(0, int(xs.min()) - 2), int(xs.max()) + 3
+    return rgb[top:bottom, left:right]
 
 
 def _equals_components(components: list[list[int]]) -> list[tuple[int, int, int]]:
@@ -357,123 +264,6 @@ def _equals_components(components: list[list[int]]) -> list[tuple[int, int, int]
         ):
             relations.append((x, y, width))
     return relations
-
-
-def formula_annotation_crop(
-    rgb: np.ndarray, text: str
-) -> tuple[tuple[int, int], np.ndarray] | None:
-    annotation = annotation_field(text)
-    if annotation is None:
-        return None
-    command, field = annotation
-    _, _, stats, _ = cv2.connectedComponentsWithStats(ink_mask(rgb).astype(np.uint8))
-    components = sorted(stats[1:].tolist())
-    if command == "underbrace":
-        brace = max(
-            (item for item in components if item[2] >= 8 * item[3] and item[3] >= 4),
-            key=lambda item: item[2],
-            default=None,
-        )
-        if brace is None:
-            return None
-        x, y, width, height, _ = brace
-        left = x + width // 5
-        right = x + width * 4 // 5
-        crop = rgb[y + height : min(rgb.shape[0], y + height * 4), left:right]
-    else:
-        relations = _equals_components(components)
-        if len(relations) != 1:
-            return None
-        x, y, width = relations[0]
-        crop = rgb[
-            max(0, y - 2 * width) : y,
-            max(0, x - width) : min(rgb.shape[1], x + 2 * width),
-        ]
-    return (field, crop) if crop.size else None
-
-
-def summation_text_crops(rgb: np.ndarray, text: str) -> tuple[np.ndarray, ...]:
-    if not has_single_summation(text):
-        return ()
-    mask = ink_mask(rgb)
-    _, _, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
-    operator = max(
-        (
-            item
-            for item in stats[1:].tolist()
-            if item[3] >= mask.shape[0] * 0.28 and 0.72 <= item[2] / item[3] <= 1.4
-        ),
-        key=lambda item: item[3],
-        default=None,
-    )
-    if operator is None:
-        return ()
-    x, top, width, height, _ = operator
-    bottom = top + height
-    lower = np.argwhere(mask[bottom:])
-    if not lower.size:
-        return ()
-    left, right = int(lower[:, 1].min()), int(lower[:, 1].max()) + 1
-    first, last = int(lower[:, 0].min()), int(lower[:, 0].max()) + 1
-    if (
-        first < 1
-        or last > height * 0.95
-        or right - left > width * 2.4
-        or abs((left + right) - (x * 2 + width)) > width * 0.8
-    ):
-        return ()
-    cut = bottom + first // 2
-    return (
-        rgb[:cut],
-        rgb[
-            max(cut, bottom + first - 2) : bottom + last + 2,
-            max(0, left - 2) : right + 2,
-        ],
-    )
-
-
-def single_formula_line(rgb: np.ndarray) -> bool:
-    height, width = rgb.shape[:2]
-    if height > width * 0.48:
-        return False
-    mask = ink_mask(rgb)
-    rows = row_bands(np.asarray(mask.sum(axis=1) >= max(2, width * 0.004)))
-    return len(merge_close_bands(rows, max_gap=max(3, height // 14))) == 1
-
-
-def is_small_baseline_ring(rgb: np.ndarray) -> bool:
-    mask = ink_mask(rgb)
-    ys, xs = np.nonzero(mask)
-    if not ys.size:
-        return False
-    top, bottom = int(ys.min()), int(ys.max())
-    height = rgb.shape[0]
-    return (
-        top > height * 0.45
-        and 3 <= bottom - top + 1 <= height * 0.37
-        and 3 <= int(xs.max() - xs.min() + 1) <= height * 0.37
-    )
-
-
-def text_set_after_relation(
-    rgb: np.ndarray, words: PositionedText, relation: str, min_score: float
-) -> tuple[str, int] | None:
-    prefix = ""
-    for index, word in enumerate(words):
-        if word.score < min_score:
-            return None
-        prefix += word.text
-        if not word.text.endswith("}"):
-            continue
-        latex = linear_cjk_formula(prefix)
-        if latex is None or not latex.startswith(relation + " "):
-            return None
-        if index == len(words) - 1:
-            return latex, rgb.shape[1]
-        gaps = np.flatnonzero(~ink_mask(rgb).any(axis=0))
-        edge = _between_words(gaps, word.end, words[index + 1].start)
-        return (latex, edge) if edge is not None else None
-    return None
 
 
 def case_rows(rgb: np.ndarray) -> tuple[CaseRow, ...]:
@@ -553,6 +343,16 @@ def condition_parts(
 
 def has_condition_prose(words: PositionedText) -> bool:
     return any(_is_condition_prose(word.text) for word in words)
+
+
+def has_recognized_condition_prose(condition: str) -> bool:
+    for match in re.finditer(
+        r"\\(?:text|mathrm|textrm|mbox)\s*\{([^{}]+)\}", condition
+    ):
+        word = "".join(match[1].split()).strip("~")
+        if _is_condition_prose(word):
+            return True
+    return False
 
 
 def _is_condition_prose(word: str) -> bool:

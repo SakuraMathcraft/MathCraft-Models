@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import numpy as np
-
-from rapidocr.utils.process_img import get_rotate_crop_image
 
 from .adapters.formula_detector import FormulaBox
 from .formula_latex import compose_aligned_formula
@@ -22,7 +21,7 @@ from .formula_pipeline import FormulaPipeline
 from .formula_structure import formula_prose_cuts
 from .geometry import (
     box_area,
-    box_to_points,
+    crop_ocr_box,
     box_to_xyxy,
     overlap_ratio,
     union_box,
@@ -52,85 +51,79 @@ _ROW_NOTE = re.compile(r"[\u3400-\u9fff\s（）()，、]{2,28}")
 _ORPHAN_LITERAL_SCRIPT = re.compile(r"[_^]\{([A-Za-z]|[0-9]{1,3})\}")
 
 
+def filter_prose_from_formula_boxes(
+    rgb: np.ndarray,
+    formula_boxes: tuple[FormulaBox, ...],
+    read_lines: Callable[[list[np.ndarray]], list[tuple[str, float]]],
+) -> tuple[FormulaBox, ...]:
+    candidates: list[tuple[int, Box4P, tuple[int, ...]]] = []
+    for index, box in enumerate(formula_boxes):
+        if box.label != "isolated":
+            continue
+        x1, y1, x2, y2 = box_to_xyxy(box.box)
+        height = y2 - y1
+        if box.score < _WEAK_DISPLAY_FORMULA_SCORE and x2 - x1 >= 5 * height:
+            candidates.append((index, box.box, ()))
+            for child in formula_boxes:
+                if (
+                    child.label != "isolated"
+                    or child.score < box.score + 0.20
+                    or overlap_ratio(child.box, box.box) < 0.9
+                ):
+                    continue
+                _, child_top, _, child_bottom = box_to_xyxy(child.box)
+                for top, bottom in ((y1, child_top - 2), (child_bottom + 2, y2)):
+                    if bottom - top >= 0.22 * height:
+                        candidates.append((index, xyxy_to_box(x1, top, x2, bottom), ()))
+        children = sorted(
+            (box_to_xyxy(child.box), other_index)
+            for other_index, child in enumerate(formula_boxes)
+            if child.label == "embedding"
+            and overlap_ratio(child.box, box.box) >= 0.85
+            and box_area(child.box) < box_area(box.box) * 0.75
+        )
+        for position, ((_, top, left, bottom), _) in enumerate(children):
+            if bottom - top < 0.58 * height:
+                continue
+            right = children[position + 1][0][0] if position + 1 < len(children) else x2
+            if right - left >= 0.8 * height:
+                gap = xyxy_to_box(left, y1, right, y2)
+                candidates.append((index, gap, ()))
+                if right < x2 - 0.5 * height:
+                    tail = xyxy_to_box(left, y1, x2, y2)
+                    trailing = tuple(other for _, other in children[position + 1 :])
+                    candidates.append((index, tail, trailing))
+    if not candidates:
+        return formula_boxes
+    crops = [rgb_to_bgr(crop_ocr_box(rgb, box)) for _, box, _ in candidates]
+    results = read_lines(
+        crops,
+    )
+    prose_indices: set[int] = set()
+    for (index, box, trailing), (text, score) in zip(candidates, results, strict=True):
+        text = text.strip()
+        if score < _PROSE_CONFIRMATION_SCORE:
+            continue
+        if is_cjk_parenthetical(text):
+            prose_indices.update((index, *trailing))
+        elif not trailing and (
+            is_prose_line(text)
+            or (
+                box != formula_boxes[index].box
+                and len(text) >= 2
+                and all(_HAN_LETTERS.fullmatch(char) for char in text)
+            )
+        ):
+            prose_indices.add(index)
+    return tuple(
+        box for index, box in enumerate(formula_boxes) if index not in prose_indices
+    )
+
+
 class MixedBoundaries:
     def __init__(self, formula: FormulaPipeline, text: TextPipeline) -> None:
         self.formula = formula
         self.text = text
-
-    def filter_prose_from_formula_boxes(
-        self, rgb: np.ndarray, formula_boxes: tuple[FormulaBox, ...]
-    ) -> tuple[FormulaBox, ...]:
-        candidates: list[tuple[int, Box4P, tuple[int, ...]]] = []
-        for index, box in enumerate(formula_boxes):
-            if box.label != "isolated":
-                continue
-            x1, y1, x2, y2 = box_to_xyxy(box.box)
-            height = y2 - y1
-            if box.score < _WEAK_DISPLAY_FORMULA_SCORE and x2 - x1 >= 5 * height:
-                candidates.append((index, box.box, ()))
-                for child in formula_boxes:
-                    if (
-                        child.label != "isolated"
-                        or child.score < box.score + 0.20
-                        or overlap_ratio(child.box, box.box) < 0.9
-                    ):
-                        continue
-                    _, child_top, _, child_bottom = box_to_xyxy(child.box)
-                    for top, bottom in ((y1, child_top - 2), (child_bottom + 2, y2)):
-                        if bottom - top >= 0.22 * height:
-                            candidates.append(
-                                (index, xyxy_to_box(x1, top, x2, bottom), ())
-                            )
-            children = sorted(
-                (box_to_xyxy(child.box), other_index)
-                for other_index, child in enumerate(formula_boxes)
-                if child.label == "embedding"
-                and overlap_ratio(child.box, box.box) >= 0.85
-                and box_area(child.box) < box_area(box.box) * 0.75
-            )
-            for position, ((_, top, left, bottom), _) in enumerate(children):
-                if bottom - top < 0.58 * height:
-                    continue
-                right = (
-                    children[position + 1][0][0] if position + 1 < len(children) else x2
-                )
-                if right - left >= 0.8 * height:
-                    gap = xyxy_to_box(left, y1, right, y2)
-                    candidates.append((index, gap, ()))
-                    if right < x2 - 0.5 * height:
-                        tail = xyxy_to_box(left, y1, x2, y2)
-                        trailing = tuple(other for _, other in children[position + 1 :])
-                        candidates.append((index, tail, trailing))
-        if not candidates:
-            return formula_boxes
-        crops = [
-            rgb_to_bgr(get_rotate_crop_image(rgb, box_to_points(box)))
-            for _, box, _ in candidates
-        ]
-        results = self.text.read_lines(
-            crops,
-        )
-        prose_indices: set[int] = set()
-        for (index, box, trailing), (text, score) in zip(
-            candidates, results, strict=True
-        ):
-            text = text.strip()
-            if score < _PROSE_CONFIRMATION_SCORE:
-                continue
-            if _is_cjk_parenthetical(text):
-                prose_indices.update((index, *trailing))
-            elif not trailing and (
-                _is_prose_line(text)
-                or (
-                    box != formula_boxes[index].box
-                    and len(text) >= 2
-                    and all(_HAN_LETTERS.fullmatch(char) for char in text)
-                )
-            ):
-                prose_indices.add(index)
-        return tuple(
-            box for index, box in enumerate(formula_boxes) if index not in prose_indices
-        )
 
     def attach_formula_notes(
         self,
@@ -143,7 +136,7 @@ class MixedBoundaries:
             (index, block)
             for index, block in enumerate(texts)
             if block.score >= _PROSE_CONFIRMATION_SCORE
-            and _is_cjk_parenthetical(block.text)
+            and is_cjk_parenthetical(block.text)
         ]
         if not notes:
             return formulas, texts
@@ -361,8 +354,10 @@ class MixedBoundaries:
                 width <= 1.25 * height and block.score <= 0.62 and not compact.isalnum()
             )
             crossing = width >= 2.35 * height and block.score <= 0.90 and "=" in compact
-            crossing |= width >= 2.35 * height and any(
-                op in compact for op in ("<", ">")
+            crossing |= (
+                width >= 2.35 * height
+                and block.score <= 0.93
+                and any(op in compact for op in ("<", ">"))
             )
             if narrow or orphan or han_candidate or crossing:
                 left, top = max(0, left), max(0, top)
@@ -634,11 +629,11 @@ def _adjacent_equations(first: MathCraftBlock, second: MathCraftBlock) -> bool:
     ) >= 0.65 * min(x2 - x1, nx2 - nx1)
 
 
-def _is_cjk_parenthetical(text: str) -> bool:
+def is_cjk_parenthetical(text: str) -> bool:
     return bool(_CJK_PARENTHETICAL.fullmatch(text) and _HAN_LETTERS.search(text))
 
 
-def _is_prose_line(text: str) -> bool:
+def is_prose_line(text: str) -> bool:
     if _PROSE_LINE.fullmatch(text) is None:
         return False
     han_count = len(_HAN_LETTERS.findall(text))

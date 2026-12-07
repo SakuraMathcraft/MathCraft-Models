@@ -28,20 +28,9 @@ _CJK_MIXED_SCRIPT = re.compile(
     r"([\u3400-\u9fff]{1,6})([A-Za-z]|[0-9]{1,3})([\u3400-\u9fff]{1,6})"
 )
 _FRACTION = re.compile(r"\\(?:dfrac|tfrac|frac)(?![A-Za-z])")
-_ANNOTATION = re.compile(r"\\(overset|stackrel|underbrace)(?![A-Za-z])")
-_SUM = re.compile(r"\\sum(?![A-Za-z])")
 _SQRT = re.compile(r"\\sqrt(?![A-Za-z])")
 _NAMED_OPERATOR_SCRIPTS = re.compile(
     r"\\operatorname\*?\s*\{[^{}]+\}\s*(?:_\s*\{[^{}]+\}\s*\^|\^\s*\{[^{}]+\}\s*_)"
-)
-_MATRIX = re.compile(
-    r"\\begin\s*\{\s*([pbBvV]?matrix)\s*\}(.+?)\\end\s*\{\s*\1\s*\}", re.DOTALL
-)
-_SET_EXPRESSION = re.compile(r"([A-Za-z])=\{([^{}]+)\}")
-_SET_ELEMENTS = re.compile(r"[\u3400-\u9fff]+(?:,[\u3400-\u9fff]+)+")
-_SET_CONDITION = re.compile(r"([A-Za-z])\|([A-Za-z])([\u3400-\u9fff]{2,})")
-_TEXT_ARITHMETIC = re.compile(
-    r"([\u3400-\u9fff]{2,})=([\u3400-\u9fff]{2,})([+−×÷])([\u3400-\u9fff]{2,})"
 )
 _TEX_TEXT_ESCAPE = {
     "\\": r"\textbackslash{}",
@@ -52,7 +41,7 @@ _TEX_TEXT_ESCAPE = {
 
 
 def compose_aligned_formula(lines: list[str] | tuple[str, ...]) -> str:
-    cleaned = [_clean_formula_line(line) for line in lines]
+    cleaned = [make_render_safe(_strip_formula_wrappers(line)) for line in lines]
     cleaned = [line for line in cleaned if line]
     if len(cleaned) <= 1:
         return cleaned[0] if cleaned else ""
@@ -63,21 +52,46 @@ def compose_aligned_formula(lines: list[str] | tuple[str, ...]) -> str:
 def compose_formula_line(segments: list[str] | tuple[str, ...]) -> str:
     cleaned = [_strip_formula_wrappers(segment) for segment in segments]
     line = " ".join(segment for segment in cleaned if segment).strip()
+    return make_render_safe(line)
+
+
+def make_render_safe(text: str) -> str:
     return _make_tex_groups_render_safe(
         _make_alignment_tabs_render_safe(
-            _make_double_scripts_render_safe(_make_left_right_render_safe(line))
+            _make_double_scripts_render_safe(_make_left_right_render_safe(text))
         )
     )
 
 
-def _clean_formula_line(line: str) -> str:
-    return _make_tex_groups_render_safe(
-        _make_alignment_tabs_render_safe(
-            _make_double_scripts_render_safe(
-                _make_left_right_render_safe(_strip_formula_wrappers(line))
-            )
-        )
-    )
+_CENTERED_ARRAY = re.compile(
+    r"\\begin\s*\{\s*array\s*\}\s*\{\s*c\s*\}"
+    r"((?:(?!\\(?:begin|end)\b).)*?)\\end\s*\{\s*array\s*\}",
+    re.DOTALL,
+)
+
+
+def collapse_annotated_relation_arrays(text: str) -> str:
+    """Read a centered column of a prose label over a relation as an annotation."""
+
+    def unwrap(value: str) -> str:
+        value = value.strip()
+        while (inner := _strip_outer_group(value)) != value:
+            value = inner
+        return value
+
+    def replace_array(match: re.Match[str]) -> str:
+        rows = [unwrap(row) for row in _ROW_BREAK_RE.split(match[1]) if row.strip()]
+        if (
+            len(rows) == 2
+            and r"\text" in rows[0]
+            and rows[1] in {"=", "<", ">", r"\leq", r"\geq", r"\equiv", r"\approx"}
+        ):
+            return r"\overset{" + rows[0] + "}{" + rows[1] + "}"
+        if len(rows) == 1 and rows[0].isdigit():
+            return rows[0]
+        return match[0]
+
+    return _CENTERED_ARRAY.sub(replace_array, text)
 
 
 def _strip_formula_wrappers(line: str) -> str:
@@ -86,7 +100,9 @@ def _strip_formula_wrappers(line: str) -> str:
     start = 0
     parts = []
     for match in _BEGIN_END_RE.finditer(text):
-        if any(left <= match.start() < right for left, right in environments):
+        if match.start() < start or any(
+            left <= match.start() < right for left, right in environments
+        ):
             continue
         parts.append(text[start : match.start()])
         start = match.end()
@@ -314,35 +330,6 @@ def case_prefix(latex: str) -> str | None:
     return prefix
 
 
-def has_formula_annotation(text: str) -> bool:
-    return _ANNOTATION.search(text) is not None
-
-
-def annotation_field(text: str) -> tuple[str, tuple[int, int]] | None:
-    match = _ANNOTATION.search(text)
-    if match is None:
-        return None
-    field = _tex_group_range(text, match.end())
-    if field is None or _ANNOTATION.search(text, field[1] + 1) is not None:
-        return None
-    marker = field[1] + 1
-    if match[1] == "underbrace":
-        while marker < len(text) and text[marker].isspace():
-            marker += 1
-        if marker == len(text) or text[marker] != "_":
-            return None
-        field = _tex_group_range(text, marker + 1)
-        return ("underbrace", field) if field is not None else None
-    operator = _tex_group_range(text, marker)
-    if operator is None or text[slice(*operator)].strip() != "=":
-        return None
-    return match[1], field
-
-
-def has_single_summation(text: str) -> bool:
-    return len(_SUM.findall(text)) == 1
-
-
 def unindexed_radical_offset(text: str) -> int | None:
     matches = list(_SQRT.finditer(text))
     if len(matches) != 1:
@@ -358,9 +345,21 @@ def _row_ranges(body: str) -> list[tuple[int, int]]:
     return [(a, b) for a, b in zip(starts, ends, strict=True) if body[a:b].strip()]
 
 
-def case_value_ranges(text: str) -> tuple[tuple[int, int] | None, ...]:
+def case_cells(text: str) -> tuple[tuple[int, int], ...]:
+    """Return source ranges for the value column of the cases environment."""
+    return tuple(value for value, _ in _case_columns(text))
+
+
+def case_conditions(text: str) -> tuple[str, ...]:
+    """Return the condition column of a complete cases environment."""
+    return tuple(text[slice(*condition)] for _, condition in _case_columns(text))
+
+
+def _case_columns(
+    text: str,
+) -> tuple[tuple[tuple[int, int], tuple[int, int]], ...]:
     cases = _CASES.search(text)
-    if cases is None or not _NAMED_OPERATOR_SCRIPTS.search(text, cases.end()):
+    if cases is None:
         return ()
     start = cases.end()
     end = re.search(r"\\end\s*\{\s*cases\s*\}", text[start:])
@@ -372,55 +371,22 @@ def case_value_ranges(text: str) -> tuple[tuple[int, int] | None, ...]:
         tab = body.find("&", left, right)
         if tab < 0 or _is_escaped(body, tab):
             return ()
-        ranges.append(
-            (start + left, start + tab)
-            if _NAMED_OPERATOR_SCRIPTS.search(body, left, tab)
-            else None
-        )
+        ranges.append(((start + left, start + tab), (start + tab + 1, start + right)))
     return tuple(ranges)
 
 
-def matrix_cell_ranges(text: str) -> tuple[tuple[tuple[int, int], ...], ...]:
-    matrices = list(_MATRIX.finditer(text))
-    if len(matrices) != 1:
+def case_value_ranges(text: str) -> tuple[tuple[int, int] | None, ...]:
+    cells = case_cells(text)
+    if not any(_NAMED_OPERATOR_SCRIPTS.search(text, *value) for value in cells):
         return ()
-    matrix = matrices[0]
-    body = matrix[2]
-    offset = matrix.start(2)
-    rows = []
-    for start, end in _row_ranges(body):
-        tabs = [
-            pos
-            for pos in range(start, end)
-            if body[pos] == "&" and not _is_escaped(body, pos)
-        ]
-        left = [start, *(pos + 1 for pos in tabs)]
-        rows.append(
-            tuple(
-                (offset + a, offset + b)
-                for a, b in zip(left, [*tabs, end], strict=True)
-            )
-        )
-    return tuple(rows)
+    return tuple(
+        value if _NAMED_OPERATOR_SCRIPTS.search(text, *value) else None
+        for value in cells
+    )
 
 
 def contains_han(text: str) -> bool:
     return _HAN.search(text) is not None
-
-
-def with_summation_text(text: str, label: str) -> str | None:
-    match = _SUM.search(text)
-    if match is None or _SUM.search(text, match.end()) is not None:
-        return None
-    marker = match.end()
-    while marker < len(text) and text[marker].isspace():
-        marker += 1
-    if marker < len(text) and text[marker] == "_":
-        field = _tex_group_range(text, marker + 1)
-        if field is None:
-            return None
-        return text[: field[0]] + label + text[field[1] :]
-    return text[: match.end()] + rf"_{{{label}}}" + text[match.end() :]
 
 
 def has_formula_fraction(text: str) -> bool:
@@ -555,25 +521,6 @@ def recognized_cjk_slot(
         and all(_HAN.fullmatch(char) for char in compact)
     ):
         return formula_text(compact)
-    return None
-
-
-def linear_cjk_formula(text: str) -> str | None:
-    compact = "".join(normalize("NFKC", text).split())
-    if match := _SET_EXPRESSION.fullmatch(compact):
-        lhs, items = match.groups()
-        if _SET_ELEMENTS.fullmatch(items):
-            body = ", ".join(formula_text(item) for item in items.split(","))
-        elif condition := _SET_CONDITION.fullmatch(items):
-            bound, subject, prose = condition.groups()
-            body = rf"{bound} \mid {subject} {formula_text(prose)}"
-        else:
-            return None
-        return rf"{lhs} = \{{{body}\}}"
-    if match := _TEXT_ARITHMETIC.fullmatch(compact):
-        lhs, first, operator, second = match.groups()
-        operators = {"×": r"\times", "÷": r"\div", "−": "-"}
-        return f"{formula_text(lhs)} = {formula_text(first)} {operators.get(operator, operator)} {formula_text(second)}"
     return None
 
 

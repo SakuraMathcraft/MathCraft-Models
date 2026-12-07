@@ -140,7 +140,7 @@ for block in result.blocks:
 
 ## Runtime Release Notes
 
-`mathcraft-ocr 0.3.5` improves formula segmentation on dark, shaded, highlighted, and bordered images. Mixed recognition recovers Chinese text in fractions, scripts, and piecewise conditions, restores prose at formula boundaries, and attaches equation numbers with `\tag{...}`.
+`mathcraft-ocr 0.3.5` improves formula cropping and polarity handling in framed screenshots and refines segmentation for compact fractions and multiline equations. Mixed recognition can recover Chinese text in supported fraction and script layouts and in piecewise conditions, separate prose from formulas, and attach recognized equation numbers with `\tag{...}`.
 
 `mathcraft-ocr 0.3.4` adds the optional incremental FP32 formula recognizer to MathCraft Models v2.0.0. The decoder reuses self- and cross-attention KV caches and keeps them on the GPU when CUDA is available in the CUDA or TensorRT session chain. Mixed OCR uses the original FP32 formula detector and the shared text models. The automatic variant selection and the formula models bundled in each desktop edition stay the same.
 

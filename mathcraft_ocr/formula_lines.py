@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 
 import cv2
@@ -30,11 +30,15 @@ def formula_boxes_ink_coverage(
     image_rgb: np.ndarray,
     boxes: Sequence[tuple[tuple[float, float], ...]],
 ) -> float:
-    mask = ink_mask(_as_rgb_array(image_rgb))
+    return box_ink_coverage(ink_mask(_as_rgb_array(image_rgb)), boxes)
+
+
+def box_ink_coverage(
+    mask: np.ndarray, boxes: Sequence[Sequence[Sequence[float]]]
+) -> float:
     ink_count = int(mask.sum())
     if ink_count == 0 or not boxes:
         return 0.0
-
     height, width = mask.shape
     covered = np.zeros_like(mask, dtype=bool)
     for box in boxes:
@@ -78,15 +82,29 @@ def split_formula_note_rows(
 
 def split_formula_line_groups(image_rgb: np.ndarray) -> tuple[FormulaLineGroup, ...]:
     rgb = _as_rgb_array(image_rgb)
-    rows = split_formula_rows(rgb)
-    if not rows:
-        full_crop = FormulaLineCrop(
-            image=rgb.copy(),
-            box=(0, 0, int(rgb.shape[1]), int(rgb.shape[0])),
-        )
-        segments = _split_wide_line_segments(full_crop)
-        return (FormulaLineGroup(crops=segments),) if len(segments) > 1 else ()
-    return tuple(FormulaLineGroup(crops=_split_wide_line_segments(row)) for row in rows)
+    return group_formula_rows(rgb, split_formula_rows(rgb))
+
+
+def group_formula_rows(
+    rgb: np.ndarray,
+    rows: Sequence[FormulaLineCrop],
+    *,
+    minimum_aspect: float = _WIDE_LINE_ASPECT_RATIO,
+    make_mask: Callable[[np.ndarray], np.ndarray] = ink_mask,
+) -> tuple[FormulaLineGroup, ...]:
+    """Cut long rows at whitespace and keep their formula grouping."""
+
+    def segments(row: FormulaLineCrop) -> tuple[FormulaLineCrop, ...]:
+        height, width = row.image.shape[:2]
+        if width < minimum_aspect * height:
+            return (row,)
+        return _split_wide_line_segments(row, make_mask=make_mask)
+
+    if rows:
+        return tuple(FormulaLineGroup(segments(row)) for row in rows)
+    height, width = rgb.shape[:2]
+    groups = segments(FormulaLineCrop(rgb, (0, 0, width, height)))
+    return (FormulaLineGroup(groups),) if len(groups) > 1 else ()
 
 
 def split_formula_rows(
@@ -457,12 +475,14 @@ def _crop_line(
     )
 
 
-def _split_wide_line_segments(line: FormulaLineCrop) -> tuple[FormulaLineCrop, ...]:
+def _split_wide_line_segments(
+    line: FormulaLineCrop, *, make_mask: Callable[[np.ndarray], np.ndarray] = ink_mask
+) -> tuple[FormulaLineCrop, ...]:
     height, width = line.image.shape[:2]
     if width < 220 or width / max(1, height) < _WIDE_LINE_ASPECT_RATIO:
         return (line,)
 
-    mask = ink_mask(line.image)
+    mask = make_mask(line.image)
     if _has_large_vertical_delimiter(mask):
         return (line,)
 
@@ -502,7 +522,9 @@ def _split_wide_line_segments(line: FormulaLineCrop) -> tuple[FormulaLineCrop, .
     left = 0
     base_left, base_top, _base_right, _base_bottom = line.box
     for right in [*split_points, width]:
-        segment = _crop_segment(line.image[:, left:right], left, base_left, base_top)
+        segment = _crop_segment(
+            line.image[:, left:right], left, base_left, base_top, make_mask
+        )
         if segment is not None:
             segments.append(segment)
         left = right
@@ -534,8 +556,9 @@ def _crop_segment(
     offset_x: int,
     base_left: int,
     base_top: int,
+    make_mask: Callable[[np.ndarray], np.ndarray],
 ) -> FormulaLineCrop | None:
-    mask = ink_mask(segment_rgb)
+    mask = make_mask(segment_rgb)
     points = np.argwhere(mask)
     if points.size == 0:
         return None

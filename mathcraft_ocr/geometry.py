@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import cv2
 import numpy as np
 
 from .results import Box4P
@@ -22,6 +23,16 @@ def box_to_xyxy(box: Box4P) -> tuple[float, float, float, float]:
 
 def xyxy_to_box(x1: float, y1: float, x2: float, y2: float) -> Box4P:
     return ((x1, y1), (x2, y1), (x2, y2), (x1, y2))
+
+
+def offset_box(box: Box4P, x: int, y: int) -> Box4P:
+    first, second, third, fourth = box
+    return (
+        (first[0] + x, first[1] + y),
+        (second[0] + x, second[1] + y),
+        (third[0] + x, third[1] + y),
+        (fourth[0] + x, fourth[1] + y),
+    )
 
 
 def points_to_box(points) -> Box4P:
@@ -174,4 +185,55 @@ def full_image_box(image: np.ndarray) -> Box4P:
         (float(width), 0.0),
         (float(width), float(height)),
         (0.0, float(height)),
+    )
+
+
+def formula_mask_margin(width: int, height: int) -> int:
+    return max(2, round(max(width, height) / 640))
+
+
+def crop_ocr_box(
+    image: np.ndarray, box: Box4P, *, turn_tall: bool = True
+) -> np.ndarray:
+    """Rectify a detected quadrilateral and optionally turn a vertical text crop."""
+    (left, top), (right, _), _, (_, bottom) = box
+    image_height, image_width = image.shape[:2]
+    if (
+        0 <= left < right <= image_width
+        and 0 <= top < bottom <= image_height
+        and box == xyxy_to_box(left, top, right, bottom)
+        and all(coord == int(coord) for coord in (left, top, right, bottom))
+    ):
+        x1, y1, x2, y2 = map(int, (left, top, right, bottom))
+        crop = image[y1:y2, x1:x2]
+        if turn_tall and (y2 - y1) / (x2 - x1) >= 1.5:
+            crop = np.rot90(crop)
+        return crop.copy()
+
+    points = box_to_points(box)
+    width = int(
+        max(
+            np.linalg.norm(points[0] - points[1]), np.linalg.norm(points[2] - points[3])
+        )
+    )
+    height = int(
+        max(
+            np.linalg.norm(points[0] - points[3]), np.linalg.norm(points[1] - points[2])
+        )
+    )
+    if width < 1 or height < 1:
+        raise ValueError(f"degenerate OCR box: {width} × {height}")
+    target = np.array(
+        ((0, 0), (width, 0), (width, height), (0, height)), dtype=np.float32
+    )
+    transform = cv2.getPerspectiveTransform(points, target)
+    crop = cv2.warpPerspective(
+        image,
+        transform,
+        (width, height),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+    return np.ascontiguousarray(
+        np.rot90(crop) if turn_tall and height / width >= 1.5 else crop
     )

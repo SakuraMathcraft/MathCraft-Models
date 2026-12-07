@@ -227,6 +227,8 @@ def test_mixed_detectors_share_normalized_image(monkeypatch, tmp_path, dark):
     from types import SimpleNamespace
 
     import mathcraft_ocr.runtime as runtime_mod
+    import mathcraft_ocr.mixed_pipeline as mixed_pipeline_mod
+    import mathcraft_ocr.text_pipeline as text_pipeline_mod
 
     image = np.full((40, 200, 3), 255, dtype=np.uint8)
     image[10:25, 10:20] = (30, 60, 90)
@@ -238,16 +240,21 @@ def test_mixed_detectors_share_normalized_image(monkeypatch, tmp_path, dark):
         },
     )
     seen = []
+    formula_inputs = []
 
     def detect_formulas(rgb, *_args):
         seen.append("formula")
-        assert np.array_equal(rgb, image)
+        assert int(rgb[1, 1, 0]) == 255 and int(rgb[18, 14, 0]) < 100
+        formula_inputs.append(rgb)
         return ()
 
     def detect_text(bgr, *_args):
         seen.append("text")
-        assert np.array_equal(bgr, image[:, :, ::-1])
-        return np.array([[[8, 8], [180, 8], [180, 30], [8, 30]]]), (0.99,)
+        assert np.array_equal(bgr, formula_inputs[0][:, :, ::-1])
+        return (
+            [np.array([[8, 8], [180, 8], [180, 30], [8, 30]], dtype=np.float32)],
+            (0.99,),
+        )
 
     monkeypatch.setattr(
         runtime_mod.MathCraftRuntime, "_warmup_selected_models", lambda *_args: plan
@@ -274,11 +281,16 @@ def test_mixed_conflict_preserves_prose_when_a_weak_formula_box_overlaps(
     from types import SimpleNamespace
 
     import mathcraft_ocr.runtime as runtime_mod
+    import mathcraft_ocr.formula_pipeline as formula_pipeline_mod
+    import mathcraft_ocr.mixed_pipeline as mixed_pipeline_mod
+    import mathcraft_ocr.text_pipeline as text_pipeline_mod
     from mathcraft_ocr.geometry import xyxy_to_box
 
     image = np.full((140, 300, 3), 255, dtype=np.uint8)
-    image[18:30, 25:275] = 80
-    image[76:100, 100:200] = 0
+    for x in range(25, 275, 12):
+        image[18:30, x : x + 7] = 80
+    for x in (107, 142, 177):
+        image[76:100, x : x + 12] = 0
     prose = FormulaBox(xyxy_to_box(15, 12, 285, 40), 0.26, "isolated")
     formula = FormulaBox(xyxy_to_box(95, 70, 205, 106), 0.90, "isolated")
     plan = SimpleNamespace(
@@ -300,7 +312,7 @@ def test_mixed_conflict_preserves_prose_when_a_weak_formula_box_overlaps(
     monkeypatch.setattr(
         text_pipeline_mod,
         "detect_text_boxes",
-        lambda *_args: (np.array([prose.box]), [0.99]),
+        lambda *_args: ([np.array(prose.box)], (0.99,)),
     )
     monkeypatch.setattr(
         text_pipeline_mod,
@@ -320,6 +332,63 @@ def test_mixed_conflict_preserves_prose_when_a_weak_formula_box_overlaps(
         "下一节讨论这个公式的应用。",
         "x=y",
     ]
+
+
+def test_complete_english_case_conditions_skip_the_han_probe(monkeypatch):
+    from mathcraft_ocr.formula_structure import CaseRow
+    from mathcraft_ocr.geometry import xyxy_to_box
+
+    cell = np.full((32, 30, 3), 255, dtype=np.uint8)
+    block = MathCraftBlock(
+        "isolated",
+        xyxy_to_box(0, 0, 30, 32),
+        r"\begin{cases}1 & \mathrm{i f ~} x > 0 \\ 0 & \mathrm{o t h e r w i s e}\end{cases}",
+        0.99,
+    )
+    monkeypatch.setattr(
+        mixed_structure_mod, "case_rows", lambda _rgb: (CaseRow(cell, cell),) * 2
+    )
+
+    def unexpected_read(_images):
+        pytest.fail("the condition columns already contain the prose")
+
+    assert (
+        mixed_structure_mod.repair_case_conditions(
+            cell, block, 0.45, unexpected_read, unexpected_read, require_han=True
+        )
+        is None
+    )
+
+
+def test_piecewise_conditions_reuse_confident_scalar_values(monkeypatch):
+    from mathcraft_ocr.formula_structure import CaseRow
+    from mathcraft_ocr.geometry import xyxy_to_box
+
+    cell = np.full((32, 30, 3), 255, dtype=np.uint8)
+    block = MathCraftBlock(
+        "isolated",
+        xyxy_to_box(0, 0, 30, 32),
+        r"\begin{cases} { 0, } & x \end{cases}",
+        0.99,
+    )
+    monkeypatch.setattr(
+        mixed_structure_mod, "case_rows", lambda _rgb: (CaseRow(cell, cell),)
+    )
+
+    def unexpected_formula(_images):
+        pytest.fail("the scalar has already been read and the condition is prose")
+
+    repaired = mixed_structure_mod.repair_case_conditions(
+        cell,
+        block,
+        0.45,
+        lambda _images: [(PositionedWord("否则", 8, 24, 0.99),)],
+        unexpected_formula,
+        require_han=True,
+    )
+    assert repaired is not None
+    assert repaired.text == "\\begin{cases}\n{ 0, } & \\text{否则}\n\\end{cases}"
+    assert repaired.score == block.score
 
 
 def test_piecewise_value_recognition_retries_an_orphan_script(monkeypatch, tmp_path):
@@ -539,9 +608,7 @@ def test_repairing_a_case_subscript_keeps_unread_conditions_outside_the_box(
     monkeypatch.setattr(
         mixed_pipeline_mod, "formula_boxes_ink_coverage", lambda *_: 1.0
     )
-    monkeypatch.setattr(
-        mixed_pipeline_mod, "get_rotate_crop_image", lambda rgb, _: rgb[:, :70]
-    )
+    monkeypatch.setattr(mixed_pipeline_mod, "crop_ocr_box", lambda rgb, _: rgb[:, :70])
     monkeypatch.setattr(
         pipeline.structures, "repair_formula_conditions", lambda *_: None
     )
@@ -695,7 +762,7 @@ def test_nested_fraction_is_rebuilt_from_separately_read_operands(
         ]
 
     monkeypatch.setattr(prose, "read_lines", read_lines)
-    assert recognize_text_fraction(image, prose) == (
+    assert recognize_text_fraction(image, prose.read_lines) == (
         r"\frac{\frac{\text{实际产量}}{\text{理论产量}}}{\text{反应时间}} = \text{平均速度}",
         0.98,
     )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import TypeAlias
 from unicodedata import normalize
 
@@ -12,7 +13,6 @@ from .formula_latex import formula_text
 from .formula_structure import fraction_operand_crops
 from .image import rgb_to_bgr
 from .ink import ink_mask
-from .text_pipeline import TextPipeline
 
 _Field: TypeAlias = int | tuple["_Field", "_Field"]
 _LABEL = r"[\u3400-\u9fff]{2,32}"
@@ -22,7 +22,7 @@ _SCALE = re.compile(r"×([0-9]+(?:\.[0-9]+)?)(%)?")
 
 
 def recognize_text_fraction(
-    rgb: np.ndarray, text: TextPipeline
+    rgb: np.ndarray, read_lines: Callable[[list[np.ndarray]], list[tuple[str, float]]]
 ) -> tuple[str, float] | None:
     pair = fraction_operand_crops(rgb)
     if not pair:
@@ -53,7 +53,7 @@ def recognize_text_fraction(
     numerator, denominator = visit(above.image, 2), visit(below.image, 2)
     if numerator is None or denominator is None:
         return None
-    reads = text.read_lines(jobs)
+    reads = read_lines(jobs)
     if not all(score >= 0.85 for _, score in reads):
         return None
     values = ["".join(normalize("NFKC", value).split()) for value, _ in reads]

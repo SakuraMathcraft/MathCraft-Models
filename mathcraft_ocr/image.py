@@ -13,7 +13,9 @@ from .ink import background_kernel
 ImageInput: TypeAlias = str | Path | Image.Image | np.ndarray
 
 
-def normalize_formula_polarity(rgb: np.ndarray) -> np.ndarray:
+def normalize_formula_polarity(
+    rgb: np.ndarray, *, uniform_only: bool = False
+) -> np.ndarray:
     """Invert light ink on a mostly uniform dark background without changing geometry."""
     if rgb.size == 0:
         return rgb
@@ -31,7 +33,7 @@ def normalize_formula_polarity(rgb: np.ndarray) -> np.ndarray:
     foreground_fraction = float(np.mean(gray >= background + 60))
     if background_fraction >= 0.65 and 0.003 <= foreground_fraction <= 0.30:
         return 255 - rgb
-    if background_fraction < 0.65:
+    if not uniform_only and background_fraction < 0.65:
         gray8 = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
         kernel = background_kernel(gray8)
         dark_strokes = cv2.morphologyEx(gray8, cv2.MORPH_BLACKHAT, kernel)
@@ -80,12 +82,13 @@ def content_region(rgb: np.ndarray) -> tuple[int, int, int, int]:
         or area < 0.76 * w * h
     ):
         return whole
+    # Exclude the one-pixel transition immediately outside the canvas edge.
     outside = np.concatenate(
         (
-            gray[:y].ravel(),
-            gray[bottom:].ravel(),
-            gray[y:bottom, :x].ravel(),
-            gray[y:bottom, right:].ravel(),
+            gray[: y - 1].ravel(),
+            gray[bottom + 1 :].ravel(),
+            gray[y - 1 : bottom + 1, : x - 1].ravel(),
+            gray[y - 1 : bottom + 1, right + 1 :].ravel(),
         )
     )
     if np.mean(np.abs(outside.astype(np.float32) - outer) <= 10) < 0.98:

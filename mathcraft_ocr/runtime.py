@@ -6,11 +6,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    pass
-
 
 from .adapters.formula_detector import (
     warmup_formula_detector,
@@ -305,28 +300,10 @@ class MathCraftRuntime:
             self._make_text_pipeline(plan),
         )
         return pipeline.recognize(
-            image, min_text_score=min_text_score, pdf_text_lines=pdf_text_lines
+            image,
+            min_text_score=min_text_score,
+            pdf_text_lines=pdf_text_lines,
         )
-
-    def recognize_page(self, image, *, min_text_score: float = 0.45):
-        """The page reader (:mod:`mathcraft_ocr.page_reader`): an alternative to
-        :meth:`recognize_mixed` that reads every capture with one algorithm and writes the page as
-        Markdown (inline formulas ``$...$``, display formulas ``$$...$$`` with ``\\tag{..}`` for
-        their numbers, paragraphs and lists). Uses the mixed profile's models."""
-        from .page_reader import open_page_reader
-
-        plan = self._warmup_selected_models("mixed", PROFILE_MODEL_IDS["mixed"])
-        if not plan.ready:
-            raise ModelCacheError(
-                f"page runtime is not ready: missing={plan.missing_models}, unsupported={plan.unsupported_models}"
-            )
-        reader = getattr(self, "_page_reader", None)
-        if reader is None or reader.plan is not plan:
-            reader = open_page_reader(plan.model_dirs, plan.provider_info, min_text_score=min_text_score)
-            reader.plan = plan
-            self._page_reader = reader
-        reader.min_text_score = min_text_score
-        return reader.read(load_image_rgb(image))
 
     def _make_formula_pipeline(
         self, plan: WarmupPlan, max_new_tokens: int

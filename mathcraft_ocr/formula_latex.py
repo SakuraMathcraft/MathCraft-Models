@@ -63,37 +63,6 @@ def make_render_safe(text: str) -> str:
     )
 
 
-_CENTERED_ARRAY = re.compile(
-    r"\\begin\s*\{\s*array\s*\}\s*\{\s*c\s*\}"
-    r"((?:(?!\\(?:begin|end)\b).)*?)\\end\s*\{\s*array\s*\}",
-    re.DOTALL,
-)
-
-
-def collapse_annotated_relation_arrays(text: str) -> str:
-    """Read a centered column of a prose label over a relation as an annotation."""
-
-    def unwrap(value: str) -> str:
-        value = value.strip()
-        while (inner := _strip_outer_group(value)) != value:
-            value = inner
-        return value
-
-    def replace_array(match: re.Match[str]) -> str:
-        rows = [unwrap(row) for row in _ROW_BREAK_RE.split(match[1]) if row.strip()]
-        if (
-            len(rows) == 2
-            and r"\text" in rows[0]
-            and rows[1] in {"=", "<", ">", r"\leq", r"\geq", r"\equiv", r"\approx"}
-        ):
-            return r"\overset{" + rows[0] + "}{" + rows[1] + "}"
-        if len(rows) == 1 and rows[0].isdigit():
-            return rows[0]
-        return match[0]
-
-    return _CENTERED_ARRAY.sub(replace_array, text)
-
-
 def _strip_formula_wrappers(line: str) -> str:
     text = str(line or "").strip()
     environments = _environment_spans(text)

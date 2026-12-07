@@ -21,8 +21,8 @@ from .formula_pipeline import FormulaPipeline
 from .formula_structure import formula_prose_cuts
 from .geometry import (
     box_area,
-    crop_ocr_box,
     box_to_xyxy,
+    crop_ocr_box,
     overlap_ratio,
     union_box,
     xyxy_to_box,

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import numpy as np
 from pathlib import Path
+
+import numpy as np
 
 from .adapters.text_detector import detect_text_boxes
 from .adapters.text_recognizer import (
@@ -14,11 +15,11 @@ from .adapters.text_recognizer import (
 from .geometry import (
     box_to_xyxy,
     crop_ocr_box,
+    formula_mask_margin,
     is_informative_ocr_box,
     mask_boxes,
-    formula_mask_margin,
-    split_text_box_around_formulas,
     points_to_box,
+    split_text_box_around_formulas,
     xyxy_to_box,
 )
 from .image import rgb_to_bgr

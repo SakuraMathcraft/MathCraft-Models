@@ -196,6 +196,20 @@ def crop_ocr_box(
     image: np.ndarray, box: Box4P, *, turn_tall: bool = True
 ) -> np.ndarray:
     """Rectify a detected quadrilateral and optionally turn a vertical text crop."""
+    (left, top), (right, _), _, (_, bottom) = box
+    image_height, image_width = image.shape[:2]
+    if (
+        0 <= left < right <= image_width
+        and 0 <= top < bottom <= image_height
+        and box == xyxy_to_box(left, top, right, bottom)
+        and all(coord == int(coord) for coord in (left, top, right, bottom))
+    ):
+        x1, y1, x2, y2 = map(int, (left, top, right, bottom))
+        crop = image[y1:y2, x1:x2]
+        if turn_tall and (y2 - y1) / (x2 - x1) >= 1.5:
+            crop = np.rot90(crop)
+        return crop.copy()
+
     points = box_to_points(box)
     width = int(
         max(

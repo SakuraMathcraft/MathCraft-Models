@@ -82,12 +82,13 @@ def content_region(rgb: np.ndarray) -> tuple[int, int, int, int]:
         or area < 0.76 * w * h
     ):
         return whole
+    # Exclude the one-pixel transition immediately outside the canvas edge.
     outside = np.concatenate(
         (
-            gray[:y].ravel(),
-            gray[bottom:].ravel(),
-            gray[y:bottom, :x].ravel(),
-            gray[y:bottom, right:].ravel(),
+            gray[: y - 1].ravel(),
+            gray[bottom + 1 :].ravel(),
+            gray[y - 1 : bottom + 1, : x - 1].ravel(),
+            gray[y - 1 : bottom + 1, right + 1 :].ravel(),
         )
     )
     if np.mean(np.abs(outside.astype(np.float32) - outer) <= 10) < 0.98:

@@ -109,7 +109,6 @@ def recognize_formula_images(
     *,
     max_new_tokens: int = 256,
     model_variant: str = "auto",
-    batch_size: int | None = None,
 ) -> list[tuple[str, float]]:
     if not images:
         return []
@@ -119,12 +118,11 @@ def recognize_formula_images(
     sessions = load_formula_sessions(root, provider_info, variant)
     tokenizer = processor.tokenizer
     decoder_start_id, eos_id = _load_generation_ids(root, tokenizer)
-    if batch_size is None:
-        batch_size = (
-            choose_rec_batch_num(provider_info, detect_hardware_info(provider_info))
-            if len(images) > 1
-            else 1
-        )
+    batch_size = (
+        choose_rec_batch_num(provider_info, detect_hardware_info(provider_info))
+        if len(images) > 1
+        else 1
+    )
     results: list[tuple[str, float]] = []
     for start in range(0, len(images), batch_size):
         batch = images[start : start + batch_size]

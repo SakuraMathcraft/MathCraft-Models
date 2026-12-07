@@ -241,15 +241,6 @@ def _crop_glyph_group(
     return FormulaLineCrop(rgb[top:bottom, left:right], (left, top, right, bottom))
 
 
-def _tight_arrow_crop(rgb: np.ndarray, mask: np.ndarray) -> np.ndarray | None:
-    ys, xs = np.nonzero(mask)
-    if ys.size == 0:
-        return None
-    top, bottom = max(0, int(ys.min()) - 2), int(ys.max()) + 3
-    left, right = max(0, int(xs.min()) - 2), int(xs.max()) + 3
-    return rgb[top:bottom, left:right]
-
-
 def _equals_components(components: list[list[int]]) -> list[tuple[int, int, int]]:
     relations = []
     for x, y, width, height, area in components:

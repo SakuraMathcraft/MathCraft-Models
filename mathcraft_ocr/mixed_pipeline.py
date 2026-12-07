@@ -6,7 +6,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-
 from .adapters.formula_detector import FormulaBox, detect_formula_boxes
 from .equation_numbers import (
     bind_equation_numbers,
@@ -21,8 +20,8 @@ from .formula_lines import formula_boxes_ink_coverage
 from .formula_pipeline import FormulaPipeline
 from .geometry import (
     box_area,
-    crop_ocr_box,
     box_to_xyxy,
+    crop_ocr_box,
     full_image_box,
     is_informative_ocr_box,
     offset_box,
